@@ -12,7 +12,7 @@ releases each bundled several pull requests or direct commits, and no single num
 
 ### Fixed
 
-- Diagnostic checks tell a fetch that failed apart from a site that answered. C6 reported a timed-out page as "no canonical", C5 counted a connection that never opened (`000`) as "not 200", and C8, C9 and the C11 preamble read a dead fetch as a missing header, a missing `og:image` or "not on Cloudflare". These now print `?` (not checked), keyed on curl's exit status so a body cut off after a `200` is caught too; C5 and C9 count unchecked URLs and no longer print `OK` while any remain. C6 reports a non-200 URL with its code instead of "no canonical". C8's `Link` example is commented out: it asserted a header the site may never declare (#PR)
+- Diagnostic checks tell a fetch that failed apart from a site that answered. C6 reported a timed-out page as "no canonical", C5 counted a connection that never opened (`000`) as "not 200", and C8, C9 and the C11 preamble read a dead fetch as a missing header, a missing `og:image` or "not on Cloudflare". These now print `?` (not checked), keyed on curl's exit status so a body cut off after a `200` is caught too; C5 and C9 count unchecked URLs and no longer print `OK` while any remain. C6 reports a non-200 URL with its code instead of "no canonical". C8's `Link` example is commented out: it asserted a header the site may never declare (#37)
 
 ## [1.3.0] - 2026-11-26
 
