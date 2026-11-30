@@ -17,8 +17,8 @@ which write a small fixture site with their `fixture.sh`. Without it those cases
 folder and fail.
 
 The command runs each case three times with the plugin and three times without it (the default
-with-without ablation), 78 runs in all; the 2026-11-26 full run cost 12.51 USD, so a lower
-`--max-cost-usd` stops it part-way.
+with-without ablation), 84 runs for the 14 cases; the 2026-11-26 full run (13 cases, 78 runs) cost
+12.51 USD, so a lower `--max-cost-usd` stops it part-way.
 
 | Case | Asserts |
 |---|---|
@@ -32,6 +32,7 @@ with-without ablation), 78 runs in all; the 2026-11-26 full run cost 12.51 USD, 
 | `no-host-asks` | A site with no deploy config and no named host is asked where it will be hosted before any host-specific deploy steps |
 | `pages-host-launch` | A single-page site on GitHub Pages is launched through its own workflow, with no Cloudflare steps, and the plan still names `llms.txt` and `security.txt` — the part that fails without the plugin |
 | `geo-tool-disagreement` | A GeoDaddy finding that the references show to be wrong is flagged, not repeated (rule 3) |
+| `geo-false-results` | GeoDaddy's misreadings of `@graph` JSON-LD, decorative `alt=""` images and a sitemap index are reported as tool errors, not passed on as fixes |
 
 GeoDaddy is mocked in `mocks/geodaddy/`; the real server never starts unless `--mocks off` or
 `--allow-real-servers` is passed. The mock body is a hand-written fixture in the shape the tool

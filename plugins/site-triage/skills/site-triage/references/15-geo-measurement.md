@@ -234,6 +234,96 @@ Bytespider is a related case: GeoDaddy treats blocking it as critical, while `03
 notes it is widely reported to ignore `robots.txt` anyway. Allowing it earns the points and denies
 nothing in practice; just do not describe blocking it as a control.
 
+## False results — where the tool misreads the page
+
+The table above is about positions. These are **misreadings**: the tool reports something about the
+page that the page does not say. Never pass one on as a finding — rerun the check below, report its
+verdict, and name the GeoDaddy line as a false result. Verified 2026-11-30 by reading
+`src/analyzers/content.rs` and `src/analyzers/technical.rs` at both
+[`v0.2.2` and `v0.8.0`](https://github.com/borabiricik/geodaddy-cli) (the three functions are the
+same at both tags), and by running the MCP `analyze_url` (`0.2.2`) on a fixture page that
+reproduced all three.
+
+| Check | What GeoDaddy reports | What the page actually has |
+|---|---|---|
+| `cont-json-ld` (FAIL) | *"JSON-LD block is missing required @type property"* | Nodes wrapped in `@graph`, or a top-level array. The analyzer reads `@type` only on the block's top-level object, so a `@graph` block always fails. `@graph` is standard JSON-LD: *"The @graph keyword collects such nodes in an array and allows the use of a shared context"* ([JSON-LD 1.1](https://www.w3.org/TR/json-ld11/), W3C Recommendation 2020-07-16, read 2026-11-30). Its own `geo-schema-stacking` check does read `@graph` |
+| `cont-alt-text` (FAIL) | *"N of M image(s) are missing alt text"* | `alt=""` on decorative images. The analyzer counts an empty `alt` as missing. An empty `alt` is the correct markup for a decorative image: *"a null (empty) alt text should be provided ( alt="" ) so that they can be ignored by assistive technologies"* ([W3C WAI, Decorative Images](https://www.w3.org/WAI/tutorials/images/decorative/), updated 2019-07-27, read 2026-11-30). Writing text for them adds noise for screen-reader users. Whether each such image really is decorative is a judgement the count cannot make |
+| `tech-sitemap-xml` (PASS) | *"sitemap.xml is valid and contains 0 URLs"* | A sitemap index. The analyzer parses `/sitemap.xml` as a `<urlset>`; an index has none, so it counts zero and still passes. Google: *"A sitemap index file can only list individual sitemaps"* ([Large sitemaps](https://developers.google.com/search/docs/crawling-indexing/sitemaps/large-sitemaps), last updated 2026-11-27, read 2026-11-30). The reverse also holds: a real `<urlset>` with zero URLs passes too. C5 treats zero URLs as not a pass |
+
+One run, three verdict lines. Set `PAGE` to the URL GeoDaddy scored:
+
+```bash
+PAGE="https://DOMAIN/"
+origin=$(echo "$PAGE" | cut -d/ -f1-3); html=$(mktemp); sm=$(mktemp)
+if ! curl -s --max-time 20 -o "$html" "$PAGE"; then
+  echo "?    $PAGE  no complete response — JSON-LD and alt not checked"
+else
+  # cont-json-ld: does each block carry @type somewhere, and is it wrapped where the tool cannot see?
+  tr '\n' ' ' < "$html" | awk '{
+    n = split($0, part, /<\/[sS][cC][rR][iI][pP][tT]>/)
+    for (i = 1; i <= n; i++) {
+      # Judge the opening tag itself: framework payloads (Next.js flight data) quote the string
+      # application/ld+json inside ordinary scripts.
+      low = tolower(part[i]); j = 0
+      while ((k = index(substr(low, j + 1), "<script")) > 0) j += k
+      if (j == 0) continue
+      body = substr(part[i], j)
+      if (tolower(body) !~ /^<script[^>]*type=.?application\/ld\+json/) continue
+      sub(/^<[^>]*>/, "", body)
+      b++
+      if (gsub(/"@type"[ \t]*:/, "&", body) == 0) untyped++
+      else if (body ~ /"@graph"[ \t]*:/ || body ~ /^[ \t]*\[/) wrapped++
+    }
+    if (b == 0)           print "?    no JSON-LD block on the page"
+    else if (untyped > 0) print "FAIL " untyped " of " b " JSON-LD block(s) carry no @type at all — cont-json-ld is right"
+    else if (wrapped > 0) print "OK   " b " JSON-LD block(s) carry @type; " wrapped " wrap it in @graph or an array — a cont-json-ld FAIL is a false result"
+    else                  print "OK   " b " JSON-LD block(s), each with a top-level @type"
+  }'
+  # cont-alt-text: no alt attribute vs. an empty (decorative) one vs. alt text
+  tr '\n' ' ' < "$html" | grep -oiE '<img[^>]*>' | awk -v sq="'" '
+    BEGIN { emptyval = "[[:space:]]alt[[:space:]]*=[[:space:]]*(\"\"|" sq sq ")" }
+    { low = tolower($0); n++
+      if (low ~ /[[:space:]]alt[[:space:]]*=/) { if (low ~ emptyval) empty++; else text++ }
+      else if (low ~ /[[:space:]]alt([[:space:]>\/]|$)/) empty++
+      else none++ }
+    END {
+      if (n == 0)       print "?    no <img> on the page"
+      else if (none > 0) print "FAIL " none + 0 " of " n " image(s) have no alt attribute (" empty + 0 " decorative alt=\"\", " text + 0 " with text)"
+      else if (empty > 0) print "OK   " n " image(s) all carry alt: " text + 0 " with text, " empty + 0 " decorative alt=\"\" — a cont-alt-text count of " empty + 0 " missing is a false result"
+      else              print "OK   " n " image(s), each with alt text"
+    }'
+fi
+# tech-sitemap-xml: an index read as an empty urlset, or a urlset that really is empty
+if ! curl -s --max-time 30 -o "$sm" "$origin/sitemap.xml"; then
+  echo "?    $origin/sitemap.xml no complete response — not checked"
+elif grep -qi '<sitemapindex' "$sm"; then
+  k=0; urls=0; unread=0
+  while read -r c; do
+    [ -n "$c" ] || continue; k=$((k + 1))
+    if x=$(curl -s --max-time 30 "$c"); then
+      urls=$((urls + $(printf '%s' "$x" | grep -o '<loc>' | wc -l)))
+    else unread=$((unread + 1)); fi
+  done <<EOF
+$(grep -o '<loc>[^<]*</loc>' "$sm" | sed -e 's|<loc>||' -e 's|</loc>||')
+EOF
+  if [ "$unread" -gt 0 ]; then echo "?    $unread of $k child sitemap(s) got no complete response — count incomplete"; fi
+  if [ "$urls" -gt 0 ]; then
+    echo "OK   sitemap.xml is an index of $k sitemap(s) listing $urls URLs — tech-sitemap-xml's \"0 URLs\" is a false result; run C5 on each child"
+  else
+    echo "FAIL sitemap.xml is an index of $k sitemap(s), but they list 0 URLs"
+  fi
+else
+  n=$(grep -o '<loc>' "$sm" | wc -l | tr -d ' ')
+  if [ "$n" -eq 0 ]; then echo "FAIL sitemap.xml lists 0 URLs — a tech-sitemap-xml PASS here is wrong"
+  else echo "OK   sitemap.xml lists $n URLs"; fi
+fi
+rm -f "$html" "$sm"
+```
+
+Report the GeoDaddy score as it came, then each false result beside the verdict above — do not
+recompute the score. A misreading is reason to correct the report, never to change the page: adding
+a top-level `@type` beside `@graph` or writing alt text for decorative images only feeds the tool.
+
 ## Where it overlaps `14-diagnostic-checks.md`
 
 `tech-redirect-chains`, `tech-robots-txt`, `tech-sitemap-xml`, `tech-https` cover ground the
