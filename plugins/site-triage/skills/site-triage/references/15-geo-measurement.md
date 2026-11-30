@@ -240,9 +240,12 @@ The table above is about positions. These are **misreadings**: the tool reports 
 page that the page does not say. Never pass one on as a finding — rerun the check below, report its
 verdict, and name the GeoDaddy line as a false result. Verified 2026-11-30 by reading
 `src/analyzers/content.rs` and `src/analyzers/technical.rs` at both
-[`v0.2.2` and `v0.8.0`](https://github.com/borabiricik/geodaddy-cli) (the three functions are the
-same at both tags), and by running the MCP `analyze_url` (`0.2.2`) on a fixture page that
-reproduced all three.
+[`v0.2.2` and `v0.8.0`](https://github.com/borabiricik/geodaddy-cli) (the misreading logic is the
+same at both tags; `v0.8.0` only caps the sitemap body's size), and by running the MCP `analyze_url` (`0.2.2`) on a fixture page that
+reproduced all three. Both versions fetch with reqwest's default client, which *"will automatically
+handle HTTP redirects, having a maximum redirect chain of 10 hops"* ([reqwest
+`redirect`](https://docs.rs/reqwest/latest/reqwest/redirect/index.html), read 2026-11-30), so the
+recheck below follows redirects too.
 
 | Check | What GeoDaddy reports | What the page actually has |
 |---|---|---|
@@ -255,60 +258,94 @@ One run, three verdict lines. Set `PAGE` to the URL GeoDaddy scored:
 ```bash
 PAGE="https://DOMAIN/"
 origin=$(echo "$PAGE" | cut -d/ -f1-3); html=$(mktemp); sm=$(mktemp)
-if ! curl -s --max-time 20 -o "$html" "$PAGE"; then
-  echo "?    $PAGE  no complete response — JSON-LD and alt not checked"
+# GeoDaddy's HTTP client follows redirects (reqwest's default), so these fetches follow them too.
+code=$(curl -sL --max-time 20 -o "$html" -w '%{http_code}' "$PAGE"); rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "?    $PAGE  no complete response (curl exit $rc) — JSON-LD and alt not checked"
+elif [ "$code" != "200" ]; then
+  echo "?    $PAGE  answered $code — JSON-LD and alt not checked"
 else
-  # cont-json-ld: does each block carry @type somewhere, and is it wrapped where the tool cannot see?
-  tr '\n' ' ' < "$html" | awk '{
-    n = split($0, part, /<\/[sS][cC][rR][iI][pP][tT]>/)
-    for (i = 1; i <= n; i++) {
-      # Judge the opening tag itself: framework payloads (Next.js flight data) quote the string
-      # application/ld+json inside ordinary scripts.
-      low = tolower(part[i]); j = 0
-      while ((k = index(substr(low, j + 1), "<script")) > 0) j += k
-      if (j == 0) continue
-      body = substr(part[i], j)
-      if (tolower(body) !~ /^<script[^>]*type=.?application\/ld\+json/) continue
-      sub(/^<[^>]*>/, "", body)
-      b++
-      if (gsub(/"@type"[ \t]*:/, "&", body) == 0) untyped++
-      else if (body ~ /"@graph"[ \t]*:/ || body ~ /^[ \t]*\[/) wrapped++
+  # cont-json-ld: the analyzer reads @type only on the block's top-level object.
+  tr '\n' ' ' < "$html" | awk '
+    # Walks the JSON: top = @type at the top level, graph = top-level @graph, any = @type anywhere.
+    function judge(body,   i, n, c, d, ins, esc, tok) {
+      top = 0; graph = 0; any = 0; d = 0; ins = 0; esc = 0; tok = ""
+      arr = (body ~ /^[ \t]*\[/); n = length(body)
+      for (i = 1; i <= n; i++) {
+        c = substr(body, i, 1)
+        if (ins) {
+          if (esc) { esc = 0; tok = tok c }
+          else if (c == "\\") esc = 1
+          else if (c == "\"") {
+            ins = 0
+            if (tok == "@type") { any = 1; if (d == 1 && !arr) top = 1 }
+            if (tok == "@graph" && d == 1) graph = 1
+          } else tok = tok c
+        }
+        else if (c == "\"") { ins = 1; tok = "" }
+        else if (c == "{" || c == "[") d++
+        else if (c == "}" || c == "]") d--
+      }
     }
-    if (b == 0)           print "?    no JSON-LD block on the page"
-    else if (untyped > 0) print "FAIL " untyped " of " b " JSON-LD block(s) carry no @type at all — cont-json-ld is right"
-    else if (wrapped > 0) print "OK   " b " JSON-LD block(s) carry @type; " wrapped " wrap it in @graph or an array — a cont-json-ld FAIL is a false result"
-    else                  print "OK   " b " JSON-LD block(s), each with a top-level @type"
-  }'
-  # cont-alt-text: no alt attribute vs. an empty (decorative) one vs. alt text
+    { n = split($0, part, /<\/[sS][cC][rR][iI][pP][tT]>/)
+      for (i = 1; i <= n; i++) {
+        # Judge the opening tag itself: framework payloads (Next.js flight data) quote the
+        # string application/ld+json inside ordinary scripts.
+        low = tolower(part[i]); j = 0
+        while ((k = index(substr(low, j + 1), "<script")) > 0) j += k
+        if (j == 0) continue
+        body = substr(part[i], j)
+        if (tolower(body) !~ /^<script[^>]*type=.?application\/ld\+json/) continue
+        sub(/^<[^>]*>/, "", body); b++; judge(body)
+        if (top) typed++
+        else if (any && (graph || arr)) wrapped++
+        else if (any) nested++
+        else untyped++
+      } }
+    END {
+      if (b == 0) print "?    no JSON-LD block on the page"
+      else if (untyped + nested > 0)
+        print "FAIL " untyped + nested " of " b " JSON-LD block(s) have no top-level @type (" untyped + 0 " none at all, " nested + 0 " only inside a value) — cont-json-ld is right"
+      else if (wrapped > 0)
+        print "OK   " b " JSON-LD block(s) carry @type; " wrapped " hold it on nodes under @graph or in an array — a cont-json-ld FAIL is a false result"
+      else print "OK   " b " JSON-LD block(s), each with a top-level @type"
+    }'
+  # cont-alt-text: no alt attribute vs. an empty or blank one (decorative) vs. alt text. Blank
+  # (alt=" ") is grouped with empty, as the analyzer trims it.
   tr '\n' ' ' < "$html" | grep -oiE '<img[^>]*>' | awk -v sq="'" '
-    BEGIN { emptyval = "[[:space:]]alt[[:space:]]*=[[:space:]]*(\"\"|" sq sq ")" }
+    BEGIN { emptyval = "[[:space:]]alt[[:space:]]*=[[:space:]]*(\"[[:space:]]*\"|" sq "[[:space:]]*" sq ")" }
     { low = tolower($0); n++
       if (low ~ /[[:space:]]alt[[:space:]]*=/) { if (low ~ emptyval) empty++; else text++ }
       else if (low ~ /[[:space:]]alt([[:space:]>\/]|$)/) empty++
       else none++ }
     END {
-      if (n == 0)       print "?    no <img> on the page"
+      if (n == 0)        print "?    no <img> on the page"
       else if (none > 0) print "FAIL " none + 0 " of " n " image(s) have no alt attribute (" empty + 0 " decorative alt=\"\", " text + 0 " with text)"
       else if (empty > 0) print "OK   " n " image(s) all carry alt: " text + 0 " with text, " empty + 0 " decorative alt=\"\" — a cont-alt-text count of " empty + 0 " missing is a false result"
-      else              print "OK   " n " image(s), each with alt text"
+      else               print "OK   " n " image(s), each with alt text"
     }'
 fi
 # tech-sitemap-xml: an index read as an empty urlset, or a urlset that really is empty
-if ! curl -s --max-time 30 -o "$sm" "$origin/sitemap.xml"; then
-  echo "?    $origin/sitemap.xml no complete response — not checked"
+code=$(curl -sL --max-time 30 -o "$sm" -w '%{http_code}' "$origin/sitemap.xml"); rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "?    $origin/sitemap.xml  no complete response (curl exit $rc) — not checked"
+elif [ "$code" != "200" ]; then
+  echo "?    $origin/sitemap.xml answered $code — GeoDaddy reports that as \"not found\" (Warn), not as 0 URLs; nothing to recheck"
 elif grep -qi '<sitemapindex' "$sm"; then
   k=0; urls=0; unread=0
   while read -r c; do
     [ -n "$c" ] || continue; k=$((k + 1))
-    if x=$(curl -s --max-time 30 "$c"); then
+    if x=$(curl -sfL --max-time 30 "$c"); then
       urls=$((urls + $(printf '%s' "$x" | grep -o '<loc>' | wc -l)))
     else unread=$((unread + 1)); fi
   done <<EOF
 $(grep -o '<loc>[^<]*</loc>' "$sm" | sed -e 's|<loc>||' -e 's|</loc>||')
 EOF
-  if [ "$unread" -gt 0 ]; then echo "?    $unread of $k child sitemap(s) got no complete response — count incomplete"; fi
   if [ "$urls" -gt 0 ]; then
+    [ "$unread" -gt 0 ] && echo "?    $unread of $k child sitemap(s) could not be read — the count below is a floor"
     echo "OK   sitemap.xml is an index of $k sitemap(s) listing $urls URLs — tech-sitemap-xml's \"0 URLs\" is a false result; run C5 on each child"
+  elif [ "$unread" -gt 0 ]; then
+    echo "?    sitemap.xml is an index of $k sitemap(s); $unread could not be read and the rest list 0 URLs — not judged"
   else
     echo "FAIL sitemap.xml is an index of $k sitemap(s), but they list 0 URLs"
   fi

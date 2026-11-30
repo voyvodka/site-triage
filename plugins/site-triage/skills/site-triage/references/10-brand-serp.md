@@ -33,16 +33,17 @@ Google's [Site moves with URL changes](https://developers.google.com/search/docs
 (last updated 2026-08-20) and the [Change of Address tool](https://support.google.com/webmasters/answer/9370220)
 help page (no date shown):
 
-- **Timing.** *"Expect temporary fluctuation in site ranking during the move."* And: *"a small to
-  medium-sized website can take a few weeks for most pages to move, and larger sites take longer."*
-  Measure from the day the redirects went live, not from the new domain's registration date.
+- **Timing.** *"Expect temporary fluctuation in site ranking during the move."* And, on results
+  switching: *"for medium-sized websites, it can take a few weeks or more for Google to gradually
+  start showing the new URLs instead of the old ones (and for larger sites, even longer)."* Measure from the day the redirects went live, not from the new domain's registration date.
 - **Signals carry over through the redirects.** *"301 and other permanent redirects don't cause a
   loss in PageRank."* That only holds when the redirects are right, so verify them first with
   `14-diagnostic-checks.md` C3 in domain-move mode: every variant of the old domain, every hop
   permanent, each old page landing on its own new page.
 - **Change of Address in Search Console.** Prerequisites: *"Implement a 301 redirect from your old
   homepage to your new homepage"*, and *"You must be an owner of both the old and new properties
-  in Search Console"*; the tool works only on domain-level properties. Google's site-move page asks
+  in Search Console"*, and *"You must use the same Google account to manage both properties."* The
+  tool works only on domain-level properties. Google's site-move page asks
   for it *"for all verified variants of the old domain (including subdomains and www/non-www
   versions)"*. Submitting it is a manual action in the Search Console UI; the Search Console API
   has no resource for it (`16-search-console.md` lists the four it has) — tell the user, and do not report it as done unless they confirm it.
@@ -60,8 +61,8 @@ help page (no date shown):
   if it is the brand's own profiles, they are on the brand's side; link them from the site and in
   `sameAs` rather than treating them as competitors.
 
-Tell the user the range Google gives (*"a few weeks"* for a small to medium site, longer for a
-large one), set a dated re-check — the brand query and Search Console's Performance report two and
+Tell the user the range Google gives (*"a few weeks or more"* for a medium-sized site, longer for
+a large one), set a dated re-check — the brand query and Search Console's Performance report two and
 four weeks after the redirects went live — and say what was verified (C3 output) and what is
 waiting on Google.
 
