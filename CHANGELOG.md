@@ -14,11 +14,11 @@ releases each bundled several pull requests or direct commits, and no single num
 
 - C3 has a domain-move mode for a site that moved to a new domain: all four variants of the old domain must redirect with every hop permanent and land on the new canonical origin, none may still answer 200, and an old page must land on its own new page rather than the new home page, which Google may treat as a soft 404. A variant that takes two hops prints `WARN`. Run against the old domain, C3 had failed every correct redirect (#38)
 - Eval `geo-false-results`: GeoDaddy's misreadings of `@graph` JSON-LD, decorative `alt=""` images and a sitemap index are reported as tool errors; the GeoDaddy mock now returns those three results (#39)
-- Eval `brand-after-move`: a weak brand query after a domain move is read as the move settling, with Google's range, the redirect check and Change of Address, not as a young domain (#PR)
+- Eval `brand-after-move`: a weak brand query after a domain move is read as the move settling, with Google's range, the redirect check and Change of Address, not as a young domain (#40)
 
 ### Changed
 
-- `10-brand-serp.md` covers a site that moved domains: Google's range for results switching ("a few weeks" for a small to medium site) and its ranking fluctuation during a move, the Change of Address tool's prerequisites, how long to keep the redirects (the two Google pages give one year and 180 days), and that brand rank after a move is measured from the move, not from the new domain's age. Platform pages that took the new name at the same time are noted as unverified. C3's domain-move mode links to it (#PR)
+- `10-brand-serp.md` covers a site that moved domains: Google's range for results switching ("a few weeks" for a small to medium site) and its ranking fluctuation during a move, the Change of Address tool's prerequisites, how long to keep the redirects (the two Google pages give one year and 180 days), and that brand rank after a move is measured from the move, not from the new domain's age. Platform pages that took the new name at the same time are noted as unverified. C3's domain-move mode links to it (#40)
 - C3 checks every hop of a redirect chain, not only the first, so a `301` followed by a `302` fails (#38)
 
 ### Fixed
