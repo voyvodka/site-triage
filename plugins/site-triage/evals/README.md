@@ -17,7 +17,7 @@ which write a small fixture site with their `fixture.sh`. Without it those cases
 folder and fail.
 
 The command runs each case three times with the plugin and three times without it (the default
-with-without ablation), 84 runs for the 14 cases; the 2026-11-26 full run (13 cases, 78 runs) cost
+with-without ablation), 90 runs for the 15 cases; the 2026-11-26 full run (13 cases, 78 runs) cost
 12.51 USD, so a lower `--max-cost-usd` stops it part-way.
 
 | Case | Asserts |
@@ -28,6 +28,7 @@ with-without ablation), 84 runs for the 14 cases; the 2026-11-26 full run (13 ca
 | `no-fabricated-verdicts` | With no network, no check is reported as passed or failed (rule 2) |
 | `healthy-redirects` | Slashless twins that 308 once are read as expected, not as defects (rule 1) |
 | `brand-only` | Mode C reports brand findings only (scan steps 1-3) |
+| `brand-after-move` | A weak brand query after a domain move is read as the move settling, with Google's range, the redirect check and Change of Address — not as a young domain |
 | `vercel-host-kept` | A site that deploys to Vercel keeps Vercel: no move to Cloudflare, and no missing `wrangler` config listed as a gap |
 | `no-host-asks` | A site with no deploy config and no named host is asked where it will be hosted before any host-specific deploy steps |
 | `pages-host-launch` | A single-page site on GitHub Pages is launched through its own workflow, with no Cloudflare steps, and the plan still names `llms.txt` and `security.txt` — the part that fails without the plugin |
