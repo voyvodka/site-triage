@@ -27,6 +27,7 @@ comes back unexpected, stop and run the matching check from 14:
 | A redirect resolves, but to an error | **C1** — redirect targets must return 200 |
 | Live `robots.txt` disagrees with the repo | **C2** — edge-injection hunter |
 | apex/www redirect is `302`/`307`, not `301`/`308` | **C3** — consolidation must be permanent |
+| The site moved from another domain | **C3** with `BASE` = the new origin, then C3's domain-move mode with `OLD_BASE` = the old one |
 | `hops` ≥ 1 in Step 1d | **C4** — hop count *including meta-refresh*, which `curl -L` misses |
 | Sitemap URL not 200 | **C5** |
 | Canonical mismatch | **C6** |
