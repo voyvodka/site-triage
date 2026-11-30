@@ -10,6 +10,10 @@ releases each bundled several pull requests or direct commits, and no single num
 
 ## [Unreleased]
 
+### Fixed
+
+- The GeoDaddy recheck strips comments, scripts and `<noscript>` in linear time: on a server-rendered page with 6,000 comments it took 54 s and could outlast a tool timeout before printing its image line; it now takes under 2 s with the same verdicts. A closing tag with blanks before its `>` (`</script >`) now closes the element, and the rule for unclosed elements is marked as reasoned, not reproduced with the tool. The 1.4.0 entry left out that a CR before a key or a top-level array now counts as whitespace (#47)
+
 ## [1.4.0] - 2026-11-30
 
 ### Added

@@ -318,20 +318,29 @@ else
   # (alt=" ") is grouped with empty, as the analyzer trims it. Comments, scripts and <noscript>
   # are dropped first, in document order: the analyzer's parser reads noscript content as text
   # (the MCP analyzer 0.2.2 did not count images inside it on a fixture page, 2026-11-30), and a
-  # "<noscript" inside a comment or script string opens nothing.
+  # "<noscript" inside a comment or script string opens nothing. An element left unclosed is
+  # dropped to the end of the page — reasoned from how HTML is tokenized, not reproduced with
+  # the tool. Each opener's next position is cached and pieces are printed as they are found, so
+  # a server-rendered page with thousands of comments stays linear.
   tr '\n' ' ' < "$html" | awk '
-    BEGIN { o[1] = "<!--"; c[1] = "-->"; o[2] = "<script"; c[2] = "</script>"; o[3] = "<noscript"; c[3] = "</noscript>" }
-    { s = $0; out = ""
+    BEGIN { o[1] = "<!--"; c[1] = "-->"; o[2] = "<script"; c[2] = "</script"; o[3] = "<noscript"; c[3] = "</noscript" }
+    { s = $0; L = tolower(s); n = length(s); pos = 1
+      for (t = 1; t <= 3; t++) nx[t] = index(L, o[t])
       while (1) {
-        l = tolower(s); a = 0
-        for (t = 1; t <= 3; t++) { p = index(l, o[t]); if (p > 0 && (a == 0 || p < a)) { a = p; w = t } }
+        a = 0
+        for (t = 1; t <= 3; t++) {
+          if (nx[t] > 0 && nx[t] < pos) { q = index(substr(L, pos), o[t]); nx[t] = q ? pos + q - 1 : 0 }
+          if (nx[t] > 0 && (a == 0 || nx[t] < a)) { a = nx[t]; w = t }
+        }
         if (a == 0) break
-        out = out substr(s, 1, a - 1)
-        b = index(substr(l, a + length(o[w])), c[w])
-        if (b == 0) { s = ""; break }                     # unclosed: runs to the end, as in HTML
-        s = substr(s, a + length(o[w]) + b - 1 + length(c[w]))
+        printf "%s", substr(s, pos, a - pos)
+        st = a + length(o[w]); q = index(substr(L, st), c[w])
+        if (q == 0) { pos = n + 1; break }
+        pos = st + q - 1 + length(c[w])
+        # A closing tag may carry blanks before its ">" (</script >).
+        if (w > 1) { g = index(substr(L, pos), ">"); pos = g ? pos + g : n + 1 }
       }
-      print out s }' \
+      print substr(s, pos) }' \
     | grep -oiE '<img[^>]*>' | awk -v sq="'" '
     BEGIN { emptyval = "[[:space:]]alt[[:space:]]*=[[:space:]]*(\"[[:space:]]*\"|" sq "[[:space:]]*" sq ")" }
     { low = tolower($0); n++
