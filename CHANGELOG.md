@@ -10,6 +10,8 @@ releases each bundled several pull requests or direct commits, and no single num
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-30
+
 ### Added
 
 - C3 has a domain-move mode for a site that moved to a new domain: all four variants of the old domain must redirect with every hop permanent and land on the new canonical origin, none may still answer 200, and an old page must land on its own new page rather than the new home page, which Google may treat as a soft 404. A chain of two to four hops prints `WARN`, five or more `FAIL`. Run against the old domain, C3 had failed every correct redirect (#38, #41)
@@ -311,7 +313,8 @@ releases each bundled several pull requests or direct commits, and no single num
   `-05` until 2027-02-20, `vocab` is at `-07`, and `Content-Usage` stays intent-only.
 - `$schema` added to `plugin.json`, pointing at the SchemaStore entry.
 
-[Unreleased]: https://github.com/voyvodka/site-triage/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/voyvodka/site-triage/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/voyvodka/site-triage/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/voyvodka/site-triage/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/voyvodka/site-triage/compare/v1.1.2...v1.2.0
 [1.1.2]: https://github.com/voyvodka/site-triage/compare/v1.1.1...v1.1.2
