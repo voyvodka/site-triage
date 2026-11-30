@@ -9,6 +9,12 @@ needs to be traced to a cause. Read this before writing a gap report about a liv
 > documentation and not yet run against a live site, and C11, added on 2026-10-24 and run on one
 > live zone whose setting only exercised its OK and WARN lines (its FAIL line is unobserved). They are measurements, not lint rules. The
 > Search Console labels and vendor behaviour they cite were re-read on 2026-10-14.
+>
+> **Changed 2026-11-30:** C2 and C5–C9 and the C11 preamble now tell a fetch that failed (curl
+> exited non-zero: DNS, TLS, timeout, or a body cut off mid-transfer) apart from a site that
+> answered, and report it as not checked. A live audit that day read a timed-out page as "no
+> canonical" and a connection that never opened as "not 200". The new branches were run against
+> local fixtures that day, not yet against a live site that times out.
 
 ## Why this file exists
 
@@ -49,6 +55,13 @@ only one that reads an account API instead of live HTTP.
 
 Every check prints `OK` or `FAIL` with the offending URL. Nothing prints on success except the
 `OK` line — silence means the check did not run.
+
+A third verdict, `?`, means the check could not judge: curl got no complete response. curl exits
+non-zero when the connection, TLS or DNS fails and when `--max-time` cuts a transfer off — even
+after a `200` status line has arrived, which leaves a page with half a body. That is a fact about
+the path between this machine and the site, not about the site, so it is never a `FAIL` and never
+a pass. Rerun those URLs on their own before reporting; if they keep failing, report them as
+unreachable from here, not as a defect.
 
 ---
 
@@ -118,8 +131,9 @@ Policy whenever Bot Preference Sync adds managed directives"* (verified 2026-10-
 
 ```bash
 # Written with a temp file rather than `diff <(...)`, which is bash-only.
-live=$(mktemp); curl -s --max-time 20 "$BASE/robots.txt" > "$live"
-if [ ! -s "$live" ]; then
+live=$(mktemp); curl -s --max-time 20 "$BASE/robots.txt" > "$live"; rc=$?
+# A transfer cut off mid-file leaves a partial copy that diffs as an edge injection.
+if [ "$rc" -ne 0 ] || [ ! -s "$live" ]; then
   echo "?    live robots.txt is empty or unreachable — not checked"
 else
   if diff "$live" ./public/robots.txt; then
@@ -245,19 +259,33 @@ sitemap_all_200() {
     grep -o '<loc>[^<]*</loc>' "$body" | sed -e 's|<loc>|       |' -e 's|</loc>||'
     rm -f "$body"; return 1
   fi
-  tmp=$(mktemp); printf '0 0' > "$tmp"
+  tmp=$(mktemp); printf '0 0 0' > "$tmp"
   grep -o '<loc>[^<]*</loc>' "$body" | sed -e 's|<loc>||g' -e 's|</loc>||g' \
   | while read -r u; do
-      read -r n bad < "$tmp"; n=$((n+1))
-      code=$(curl -sI --max-time 15 -o /dev/null -w '%{http_code}' "$u")
-      [ "$code" = "200" ] || { echo "FAIL $u -> $code (listed in sitemap, not 200)"; bad=$((bad+1)); }
-      printf '%s %s' "$n" "$bad" > "$tmp"
+      read -r n bad unk < "$tmp"; n=$((n+1))
+      code=$(curl -sI --max-time 15 -o /dev/null -w '%{http_code}' "$u"); rc=$?
+      # 000 is curl's placeholder when no response arrived; counting it as "not 200" turned a
+      # flaky connection into hundreds of sitemap defects.
+      if [ "$rc" -ne 0 ] || [ "$code" = "000" ]; then
+        echo "?    $u  no response (curl exit $rc) — not checked"; unk=$((unk+1))
+      elif [ "$code" != "200" ]; then
+        echo "FAIL $u -> $code (listed in sitemap, not 200)"; bad=$((bad+1))
+      fi
+      printf '%s %s %s' "$n" "$bad" "$unk" > "$tmp"
     done
-  read -r n bad < "$tmp"; rm -f "$tmp" "$body"
+  read -r n bad unk < "$tmp"; rm -f "$tmp" "$body"
   # Zero URLs is not a pass. The sitemap may have 404'd, timed out, or parsed to nothing —
   # printing OK here is how a missing sitemap gets reported as a healthy one.
-  if   [ "$n" -eq 0 ];   then echo "?    0 URLs read from $sm — sitemap missing, empty or unparseable"
-  elif [ "$bad" -eq 0 ]; then echo "OK   all $n sitemap URLs return 200"
+  if [ "$n" -eq 0 ]; then
+    echo "?    0 URLs read from $sm — sitemap missing, empty or unparseable"; return 1
+  fi
+  if [ "$unk" -gt 0 ]; then
+    echo "?    $unk of $n URLs got no response — neither 200 nor FAIL; rerun them on their own"
+  fi
+  if [ "$bad" -eq 0 ] && [ "$unk" -eq 0 ]; then
+    echo "OK   all $n sitemap URLs return 200"
+  elif [ "$bad" -gt 0 ]; then
+    echo "FAIL $bad of $n sitemap URLs are not 200"
   fi
 }
 
@@ -277,16 +305,28 @@ A trailing-slash mismatch between the served URL and its canonical is the usual 
 
 ```bash
 canonical_matches() {
-  local u c
+  local u c code rc body
+  body=$(mktemp)
   for u in "$@"; do
-    c=$(curl -s --max-time 15 "$u" \
-      | grep -oiE '<link[^>]*rel="canonical"[^>]*>' | head -1 \
+    code=$(curl -s --max-time 15 -o "$body" -w '%{http_code}' "$u"); rc=$?
+    # A page that never arrived has no canonical tag either; without this branch a timeout
+    # reads as "no canonical". A timeout can also land after a 200 status line, with the <head>
+    # half-read, which is why the exit status decides and not the code.
+    if [ "$rc" -ne 0 ] || [ "$code" = "000" ]; then
+      echo "?    $u  no complete response (curl exit $rc) — not checked"; continue
+    fi
+    if [ "$code" != "200" ]; then
+      echo "FAIL $u -> $code (not 200, so its canonical is not what Google reads; C1/C5 trace it)"
+      continue
+    fi
+    c=$(grep -oiE '<link[^>]*rel="canonical"[^>]*>' "$body" | head -1 \
       | grep -oE 'href="[^"]*"' | sed 's/href="//;s/"//')
     if   [ -z "$c" ];    then echo "FAIL $u -> no canonical"
     elif [ "$u" != "$c" ]; then echo "FAIL $u -> canonical=$c (differs)"
     else echo "OK   $u"
     fi
   done
+  rm -f "$body"
 }
 
 n=0
@@ -304,24 +344,25 @@ body, frequently no canonical and `index,follow`.
 
 ```bash
 shell_leak_check() {
-  local base="$1" root_code root_size idx_code idx_size body
-  root_code=$(curl -sI --max-time 20 -o /dev/null -w '%{http_code}' "$base/")
-  root_size=$(curl -s --max-time 20 "$base/" | wc -c)
-  idx_code=$(curl -sI --max-time 15 -o /dev/null -w '%{http_code}' "$base/index.html")
-  idx_size=$(curl -s --max-time 20 "$base/index.html" | wc -c)
-  # A dead origin makes every size 0 and every code 000, which reads as "no leak".
-  if [ "$root_code" = "000" ] || [ "$idx_code" = "000" ] || [ "$root_size" -eq 0 ]; then
-    echo "?    $base  origin did not respond — not checked"
-    return 1
+  local base="$1" root idx root_code idx_code rc1 rc2 root_size idx_size
+  root=$(mktemp); idx=$(mktemp)
+  root_code=$(curl -s --max-time 20 -o "$root" -w '%{http_code}' "$base/"); rc1=$?
+  idx_code=$(curl -s --max-time 20 -o "$idx" -w '%{http_code}' "$base/index.html"); rc2=$?
+  root_size=$(wc -c < "$root" | tr -d ' '); idx_size=$(wc -c < "$idx" | tr -d ' ')
+  # A dead origin makes every size 0 and every code 000, which reads as "no leak"; a body cut
+  # off by the timeout is small, which reads as a leak.
+  if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ] || [ "$root_size" -eq 0 ]; then
+    echo "?    $base  no complete response (curl exit $rc1/$rc2) — not checked"
+    rm -f "$root" "$idx"; return 1
   fi
   if [ "$idx_code" = "200" ] && [ "$idx_size" -lt $((root_size / 4)) ]; then
     echo "FAIL $base/index.html returns 200 at $idx_size bytes (root: $root_size) — SSR bypassed"
-    body=$(curl -s --max-time 15 "$base/index.html")
-    echo "$body" | grep -qi 'rel="canonical"' || echo "     and: no canonical"
-    echo "$body" | grep -qi 'noindex'         || echo "     and: indexable (no noindex)"
+    grep -qi 'rel="canonical"' "$idx" || echo "     and: no canonical"
+    grep -qi 'noindex'         "$idx" || echo "     and: indexable (no noindex)"
   else
     echo "OK   no shell leak at /index.html"
   fi
+  rm -f "$root" "$idx"
 }
 shell_leak_check "$BASE"
 ```
@@ -343,19 +384,29 @@ headers there as not configurable rather than missing (verified 2026-11-25 —
 
 ```bash
 assert_header() {
-  local url="$1" name="$2" expect="$3" got
-  got=$(curl -sI --max-time 15 "$url" | grep -i "^$name:" | head -1)
+  local url="$1" name="$2" expect="$3" hdrs got rc
+  hdrs=$(curl -sI --max-time 15 "$url"); rc=$?
+  # No response has no headers at all; that is not "header absent".
+  if [ "$rc" -ne 0 ] || [ -z "$hdrs" ]; then
+    echo "?    $url  no response (curl exit $rc) — $name not checked"; return 1
+  fi
+  got=$(printf '%s\n' "$hdrs" | grep -i "^$name:" | head -1)
   case "$got" in
     *"$expect"*) echo "OK   $name @ $url" ;;
     "")          echo "FAIL $name header absent @ $url" ;;
     *)           echo "FAIL $name is not '$expect': $got" ;;
   esac
 }
+# One line per header the site's config declares — copy the name and value from that config.
+# The second line is an example for a config that declares a sitemap Link header, as this
+# skill's scaffold does (`06-agent-ready.md`); leave it out when the site declares none, or it
+# fails on a header nobody promised.
 assert_header "$BASE/" "strict-transport-security" "max-age="
-assert_header "$BASE/" "link" 'rel="sitemap"'
+# assert_header "$BASE/" "link" 'rel="sitemap"'
 ```
 
-Assert one line per header the site's config declares. A declaration nobody checks is a comment.
+Assert one line per header the site's config declares, and nothing else: a header the config
+never declared is not a C8 finding. A declaration nobody checks is a comment.
 
 ## C9 — `og:image` must exist and resolve
 
@@ -366,13 +417,19 @@ on 2026-10-14) — treat an SVG hit as a strong warning, not a proven blank card
 ```bash
 # The pipeline runs in a subshell, so the counters are written to a file rather than
 # to shell variables — otherwise they are lost when the `while` loop exits.
-tmp=$(mktemp); printf '0 0' > "$tmp"
+tmp=$(mktemp); page=$(mktemp); printf '0 0 0' > "$tmp"
 curl -s "$BASE/sitemap.xml" | grep -o '<loc>[^<]*</loc>' \
   | sed -e 's|<loc>||g' -e 's|</loc>||g' | while read -r u; do
-      read -r n bad < "$tmp"; n=$((n+1))
+      read -r n bad unk < "$tmp"; n=$((n+1))
+      # A page that never arrived has no og:image either — that is "not checked", not a FAIL.
+      curl -s --max-time 15 -o "$page" "$u"; rc=$?
+      if [ "$rc" -ne 0 ]; then
+        echo "?    $u  no complete response (curl exit $rc) — not checked"; unk=$((unk+1))
+        printf '%s %s %s' "$n" "$bad" "$unk" > "$tmp"; continue
+      fi
       # Attribute order is free in HTML; matching `property` before `content` missed half the
       # sites that set the tag correctly.
-      og=$(curl -s --max-time 15 "$u" | grep -oiE '<meta[^>]*property="og:image"[^>]*>' | head -1 \
+      og=$(grep -oiE '<meta[^>]*property="og:image"[^>]*>' "$page" | head -1 \
            | grep -oE 'content="[^"]*"' | sed 's/content="//;s/"$//')
       if [ -z "$og" ]; then
         echo "FAIL $u -> no og:image"; bad=$((bad+1))
@@ -380,14 +437,22 @@ curl -s "$BASE/sitemap.xml" | grep -o '<loc>[^<]*</loc>' \
         case "$og" in *.svg|*.svg[?#]*)
           echo "FAIL $u -> og:image is SVG (not rendered by social platforms)"; bad=$((bad+1));;
         esac
-        code=$(curl -sI --max-time 15 -o /dev/null -w '%{http_code}' "$og")
-        [ "$code" = "200" ] || { echo "FAIL $u -> og:image $og => $code"; bad=$((bad+1)); }
+        code=$(curl -sI --max-time 15 -o /dev/null -w '%{http_code}' "$og"); rc=$?
+        if [ "$rc" -ne 0 ] || [ "$code" = "000" ]; then
+          echo "?    $u -> og:image $og  no response (curl exit $rc) — not checked"; unk=$((unk+1))
+        elif [ "$code" != "200" ]; then
+          echo "FAIL $u -> og:image $og => $code"; bad=$((bad+1))
+        fi
       fi
-      printf '%s %s' "$n" "$bad" > "$tmp"
+      printf '%s %s %s' "$n" "$bad" "$unk" > "$tmp"
     done
-read -r n bad < "$tmp"; rm -f "$tmp"
+read -r n bad unk < "$tmp"; rm -f "$tmp" "$page"
 if [ "$n" -eq 0 ]; then echo "?    no URLs read from sitemap.xml — check did not run"
-elif [ "$bad" -eq 0 ]; then echo "OK   $n URLs, every og:image present and resolving"
+else
+  [ "$unk" -gt 0 ] && echo "?    $unk fetch(es) got no response — not checked; rerun those URLs"
+  if [ "$bad" -eq 0 ] && [ "$unk" -eq 0 ]; then
+    echo "OK   $n URLs, every og:image present and resolving"
+  fi
 fi
 ```
 
@@ -423,9 +488,14 @@ page last updated 2026-10-09). No `cf-ray` means Cloudflare's proxy did not serv
 the path and C11 does not apply.
 
 ```bash
-curl -sI --max-time 15 "$BASE/" | grep -i '^cf-ray:' >/dev/null \
-  && echo "OK   cf-ray present: Cloudflare proxies $BASE, run C11" \
-  || echo "SKIP no cf-ray: $BASE is not proxied by Cloudflare"
+hdrs=$(curl -sI --max-time 15 "$BASE/"); rc=$?
+if [ "$rc" -ne 0 ] || [ -z "$hdrs" ]; then
+  echo "?    $BASE/ no response (curl exit $rc) — cannot tell whether Cloudflare proxies it"
+elif printf '%s\n' "$hdrs" | grep -qi '^cf-ray:'; then
+  echo "OK   cf-ray present: Cloudflare proxies $BASE, run C11"
+else
+  echo "SKIP no cf-ray: $BASE is not proxied by Cloudflare"
+fi
 ```
 
 Needs a Cloudflare API token with **Bot Management Read** on the zone (the permission the endpoint
