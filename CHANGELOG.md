@@ -12,11 +12,11 @@ releases each bundled several pull requests or direct commits, and no single num
 
 ### Added
 
-- C3 has a domain-move mode for a site that moved to a new domain: all four variants of the old domain must redirect with every hop permanent and land on the new canonical origin, none may still answer 200, and an old page must land on its own new page rather than the new home page, which Google may treat as a soft 404. A variant that takes two hops prints `WARN`. Run against the old domain, C3 had failed every correct redirect (#PR)
+- C3 has a domain-move mode for a site that moved to a new domain: all four variants of the old domain must redirect with every hop permanent and land on the new canonical origin, none may still answer 200, and an old page must land on its own new page rather than the new home page, which Google may treat as a soft 404. A variant that takes two hops prints `WARN`. Run against the old domain, C3 had failed every correct redirect (#38)
 
 ### Changed
 
-- C3 checks every hop of a redirect chain, not only the first, so a `301` followed by a `302` fails (#PR)
+- C3 checks every hop of a redirect chain, not only the first, so a `301` followed by a `302` fails (#38)
 
 ### Fixed
 
