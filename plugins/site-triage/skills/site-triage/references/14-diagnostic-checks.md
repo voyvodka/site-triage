@@ -180,7 +180,9 @@ pipeline uses a `301`/`308` as *"a signal that the redirect target should be can
 2026-10-14 — [Redirects and Google Search](https://developers.google.com/search/docs/crawling-indexing/301-redirects)). Exactly one of the four host/scheme variants
 may answer `200` — the canonical origin in `BASE`. The other three must redirect permanently and
 land on it. Two variants both answering `200` is the defect itself, not two passes. Every hop in
-the chain must be permanent, not only the first: a `301` to a `302` is still a temporary move.
+the chain must be permanent, not only the first: a `301` to a `302` is still a temporary move. A
+chain of five or more hops fails — Google asks for *"fewer than 5"* (C3 domain-move mode quotes
+it) — and a loop, or a chain past the 10 hops Google's crawlers follow, fails as a redirect error.
 
 ```bash
 # Prints "<status of each hop> | <final URL>", e.g. "301 200 | https://example.com/".
@@ -230,7 +232,7 @@ judge_redirect() {
   fi
 }
 
-host="${BASE#https://}"; apex="${host#www.}"; canon="$BASE/"; n200=0; unk=0
+host="${BASE#http*://}"; apex="${host#www.}"; canon="$BASE/"; n200=0; unk=0
 for u in "http://$apex/" "https://$apex/" "http://www.$apex/" "https://www.$apex/"; do
   judge_redirect "$u" "$canon"; v=$?
   [ "$v" -eq 2 ] && n200=$((n200 + 1)); [ "$v" -eq 1 ] && unk=$((unk + 1))
@@ -318,8 +320,8 @@ hop_count "$BASE/old-path"
 (`_redirects`, edge redirect rules) so they resolve in a single HTTP hop.
 
 **Not for the host/scheme variants.** C4 is for content aliases and redirect-map entries. The four
-`http(s)://(www.)DOMAIN/` variants belong to C3, which checks where the chain ends, not its length:
-`http://www.DOMAIN/` taking two hops (the HTTP → HTTPS redirect, then the www rule) is accepted on
+`http(s)://(www.)DOMAIN/` variants belong to C3, which checks where the chain ends and fails only a chain of five or more
+hops (or a loop), not a second hop: `http://www.DOMAIN/` taking two hops (the HTTP → HTTPS redirect, then the www rule) is accepted on
 any host, or collapsed to one by a www rule that matches both schemes (on Cloudflare:
 `08-cloudflare-deploy.md`, www → apex). Do not feed
 those URLs to `hop_count` and report a second verdict on them.

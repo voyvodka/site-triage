@@ -251,7 +251,7 @@ recheck below follows redirects too.
 |---|---|---|
 | `cont-json-ld` (FAIL) | *"JSON-LD block is missing required @type property"* | Nodes wrapped in `@graph`, or a top-level array. The analyzer reads `@type` only on the block's top-level object, so a `@graph` block always fails. `@graph` is standard JSON-LD: *"The @graph keyword collects such nodes in an array and allows the use of a shared context"* ([JSON-LD 1.1](https://www.w3.org/TR/json-ld11/), W3C Recommendation 2020-07-16, read 2026-11-30). Its own `geo-schema-stacking` check does read `@graph` |
 | `cont-alt-text` (FAIL) | *"N of M image(s) are missing alt text"* | `alt=""` on decorative images. The analyzer counts an empty `alt` as missing. An empty `alt` is the correct markup for a decorative image: *"a null (empty) alt text should be provided ( alt="" ) so that they can be ignored by assistive technologies"* ([W3C WAI, Decorative Images](https://www.w3.org/WAI/tutorials/images/decorative/), updated 2019-07-27, read 2026-11-30). Writing text for them adds noise for screen-reader users. Whether each such image really is decorative is a judgement the count cannot make |
-| `tech-sitemap-xml` (PASS) | *"sitemap.xml is valid and contains 0 URLs"* | A sitemap index. The analyzer parses `/sitemap.xml` as a `<urlset>`; an index has none, so it counts zero and still passes. Google: *"A sitemap index file can only list individual sitemaps"* ([Large sitemaps](https://developers.google.com/search/docs/crawling-indexing/sitemaps/large-sitemaps), last updated 2026-11-27, read 2026-11-30). The reverse also holds: a real `<urlset>` with zero URLs passes too. C5 treats zero URLs as not a pass |
+| `tech-sitemap-xml` (PASS) | *"sitemap.xml is valid and contains 0 URLs"* | A sitemap index. The analyzer parses `/sitemap.xml` as a `<urlset>`; an index has none, so it counts zero and still passes. Google: *"A sitemap index file can only list individual sitemaps"* ([Large sitemaps](https://developers.google.com/search/docs/crawling-indexing/sitemaps/large-sitemaps), last updated 2026-11-27, read 2026-11-30). The reverse also holds: a real `<urlset>` with zero URLs passes too. C5 treats zero URLs as not a pass. The recheck reads gzipped children too: *"You can optionally compress your sitemap files using gzip (for example, sitemap.xml.gz)"* ([Build a sitemap](https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap), last updated 2026-11-27, read 2026-11-30) |
 
 One run, three verdict lines. Set `PAGE` to the URL GeoDaddy scored:
 
@@ -268,7 +268,7 @@ else
   # cont-json-ld: the analyzer reads @type only on the block's top-level object.
   tr '\n' ' ' < "$html" | awk '
     # Walks the JSON: top = @type at the top level, graph = top-level @graph, any = @type anywhere.
-    function judge(body,   i, n, c, d, ins, esc, tok) {
+    function judge(body,   i, n, c, d, ins, esc, tok, m) {
       top = 0; graph = 0; any = 0; d = 0; ins = 0; esc = 0; tok = ""
       arr = (body ~ /^[ \t]*\[/); n = length(body)
       for (i = 1; i <= n; i++) {
@@ -278,8 +278,12 @@ else
           else if (c == "\\") esc = 1
           else if (c == "\"") {
             ins = 0
-            if (tok == "@type") { any = 1; if (d == 1 && !arr) top = 1 }
-            if (tok == "@graph" && d == 1) graph = 1
+            # Only a key counts: the next non-blank character must be a colon.
+            for (m = i + 1; m <= n && substr(body, m, 1) ~ /[ \t]/; m++) ;
+            if (substr(body, m, 1) == ":") {
+              if (tok == "@type") { any = 1; if (d == 1 && !arr) top = 1 }
+              if (tok == "@graph" && d == 1) graph = 1
+            }
           } else tok = tok c
         }
         else if (c == "\"") { ins = 1; tok = "" }
@@ -311,8 +315,13 @@ else
       else print "OK   " b " JSON-LD block(s), each with a top-level @type"
     }'
   # cont-alt-text: no alt attribute vs. an empty or blank one (decorative) vs. alt text. Blank
-  # (alt=" ") is grouped with empty, as the analyzer trims it.
-  tr '\n' ' ' < "$html" | grep -oiE '<img[^>]*>' | awk -v sq="'" '
+  # (alt=" ") is grouped with empty, as the analyzer trims it. Images inside <noscript> are
+  # dropped first: the analyzer's HTML parser reads noscript content as text, not as elements.
+  tr '\n' ' ' < "$html" | awk '{
+      n = split($0, p, /<\/[nN][oO][sS][cC][rR][iI][pP][tT]>/); out = ""
+      for (i = 1; i <= n; i++) { k = index(tolower(p[i]), "<noscript"); out = out (k > 0 && i < n ? substr(p[i], 1, k - 1) : p[i]) }
+      print out }' \
+    | grep -oiE '<img[^>]*>' | awk -v sq="'" '
     BEGIN { emptyval = "[[:space:]]alt[[:space:]]*=[[:space:]]*(\"[[:space:]]*\"|" sq "[[:space:]]*" sq ")" }
     { low = tolower($0); n++
       if (low ~ /[[:space:]]alt[[:space:]]*=/) { if (low ~ emptyval) empty++; else text++ }
@@ -332,10 +341,13 @@ if [ "$rc" -ne 0 ]; then
 elif [ "$code" != "200" ]; then
   echo "?    $origin/sitemap.xml answered $code — GeoDaddy reports that as \"not found\" (Warn), not as 0 URLs; nothing to recheck"
 elif grep -qi '<sitemapindex' "$sm"; then
-  k=0; urls=0; unread=0
+  k=0; urls=0; unread=0; child=$(mktemp)
   while read -r c; do
     [ -n "$c" ] || continue; k=$((k + 1))
-    if x=$(curl -sfL --max-time 30 "$c"); then
+    # Children may be gzipped (sitemap.xml.gz); gzip -dcf passes plain XML through unchanged. A
+    # child that is not a readable <urlset> is counted as unread, never as zero URLs.
+    if curl -sfL --max-time 30 -o "$child" "$c" && x=$(gzip -dcf < "$child") \
+       && printf '%s' "$x" | grep -qi '<urlset'; then
       urls=$((urls + $(printf '%s' "$x" | grep -o '<loc>' | wc -l)))
     else unread=$((unread + 1)); fi
   done <<EOF
@@ -354,7 +366,7 @@ else
   if [ "$n" -eq 0 ]; then echo "FAIL sitemap.xml lists 0 URLs — a tech-sitemap-xml PASS here is wrong"
   else echo "OK   sitemap.xml lists $n URLs"; fi
 fi
-rm -f "$html" "$sm"
+rm -f "$html" "$sm" "$child"
 ```
 
 Report the GeoDaddy score as it came, then each false result beside the verdict above — do not
