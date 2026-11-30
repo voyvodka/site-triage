@@ -14,7 +14,10 @@ needs to be traced to a cause. Read this before writing a gap report about a liv
 > exited non-zero: DNS, TLS, timeout, or a body cut off mid-transfer) apart from a site that
 > answered, and report it as not checked. A live audit that day read a timed-out page as "no
 > canonical" and a connection that never opened as "not 200". The new branches were run against
-> local fixtures that day, not yet against a live site that times out.
+> local fixtures that day, not yet against a live site that times out. C3's domain-move mode,
+> added the same day, was run against local fixtures (clean and broken moves) and one live
+> domain move, where it cleared all four old variants and a path with a query string; its FAIL
+> and WARN lines are observed on fixtures only.
 
 ## Why this file exists
 
@@ -174,28 +177,92 @@ pipeline uses a `301`/`308` as *"a signal that the redirect target should be can
 *"doesn't use the redirect as a signal that the redirect target should be canonical"* (verified
 2026-10-14 — [Redirects and Google Search](https://developers.google.com/search/docs/crawling-indexing/301-redirects)). Exactly one of the four host/scheme variants
 may answer `200` — the canonical origin in `BASE`. The other three must redirect permanently and
-land on it. Two variants both answering `200` is the defect itself, not two passes.
+land on it. Two variants both answering `200` is the defect itself, not two passes. Every hop in
+the chain must be permanent, not only the first: a `301` to a `302` is still a temporary move.
 
 ```bash
+# Prints "<status of each hop> | <final URL>", e.g. "301 200 | https://example.com/".
+redirect_chain() {
+  local out rc
+  out=$(curl -sIL --max-time 20 -w 'FINAL %{url_effective}\n' "$1"); rc=$?
+  if [ "$rc" -ne 0 ]; then echo "curl exit $rc"; return 1; fi
+  printf '%s\n' "$out" | tr -d '\r' \
+    | awk '/^HTTP\//{c = c $2 " "} /^FINAL /{f = $2} END {print c "| " f}'
+}
+
+# judge_redirect URL EXPECTED_FINAL [move] — one verdict line. Returns 2 when URL answers 200
+# itself, so the caller can count serving variants.
+judge_redirect() {
+  local u="$1" want="$2" mode="$3" r codes final first last hops temp
+  if ! r=$(redirect_chain "$u"); then echo "?    $u  no response ($r) — not checked"; return 1; fi
+  codes=${r%%|*}; final=${r##*| }
+  first=$(echo "$codes" | awk '{print $1}');  last=$(echo "$codes" | awk '{print $NF}')
+  hops=$(echo "$codes" | awk '{print NF - 1}')
+  temp=$(echo "$codes" | awk '{for (i = 1; i < NF; i++) if ($i != "301" && $i != "308") {print $i; exit}}')
+  if [ "$hops" -eq 0 ] && [ "$first" = "200" ]; then
+    if [ "$u" = "$want" ]; then echo "OK   $u -> 200 (canonical)"
+    elif [ "$mode" = "move" ]; then echo "FAIL $u -> 200 (the old host still serves content; must 301/308 to $want)"
+    else echo "FAIL $u -> 200 (serves content; must 301/308 to $want)"; fi
+    return 2
+  fi
+  if [ -n "$temp" ]; then
+    echo "FAIL $u -> ${codes}(a $temp hop is not permanent; every hop must be 301/308)"
+  elif [ "$last" != "200" ]; then
+    echo "FAIL $u -> ${codes}(the chain ends at $final with $last, not 200)"
+  elif [ "$final" != "$want" ] && [ "$mode" = "move" ] && [ "$final" = "${want%%://*}://$(echo "$want" | cut -d/ -f3)/" ]; then
+    echo "FAIL $u -> ${codes}lands on the home page $final, not $want (Google may treat it as a soft 404)"
+  elif [ "$final" != "$want" ]; then
+    echo "FAIL $u -> ${codes}(the chain ends at $final, not $want)"
+  elif [ "$mode" = "move" ] && [ "$hops" -gt 1 ]; then
+    echo "WARN $u -> ${codes}-> $want ($hops hops; Google advises redirecting to the final URL directly)"
+  else
+    echo "OK   $u -> ${codes}-> $want"
+  fi
+}
+
 host="${BASE#https://}"; apex="${host#www.}"; canon="$BASE/"; n200=0
 for u in "http://$apex/" "https://$apex/" "http://www.$apex/" "https://www.$apex/"; do
-  code=$(curl -sI --max-time 15 -o /dev/null -w '%{http_code}' "$u")
-  final=$(curl -sIL --max-time 20 -o /dev/null -w '%{url_effective}' "$u")
-  case "$code" in
-    200)     n200=$((n200 + 1))
-             if [ "$u" = "$canon" ]; then echo "OK   $u -> 200 (canonical)"
-             else echo "FAIL $u -> 200 (serves content; must 301/308 to $canon)"; fi ;;
-    301|308) if [ "$final" = "$canon" ]; then echo "OK   $u -> $code -> $canon"
-             else echo "FAIL $u -> $code, but the chain ends at $final, not $canon"; fi ;;
-    302|307) echo "FAIL $u -> $code (temporary; must be 301/308 for a permanent move)" ;;
-    000)     echo "?    $u  no response (dns/tls/timeout) — not checked" ;;
-    *)       echo "FAIL $u -> $code" ;;
-  esac
+  judge_redirect "$u" "$canon"; [ $? -eq 2 ] && n200=$((n200 + 1))
 done
 if   [ "$n200" -gt 1 ]; then echo "FAIL $n200 variants answer 200 — host/scheme not consolidated"
 elif [ "$n200" -eq 0 ]; then echo "FAIL no variant answers 200 — $canon itself is not serving"
 fi
 ```
+
+### C3, domain-move mode — the old domain must hand everything to the new one
+
+**Explains:** a site that moved to a new domain and still shows the old one in results, or loses
+pages in the move. Run the block above with `BASE` set to the **new** origin; never set `BASE` to
+the old one — that check expects `BASE` to serve, so every correct redirect off the old domain
+would read as a FAIL. Then run this block, which needs the functions above, with `OLD_BASE` set
+to the origin the site moved from.
+
+What Google asks of a domain move (verified 2026-11-30 —
+[Site moves with URL changes](https://developers.google.com/search/docs/crawling-indexing/site-move-with-url-changes),
+last updated 2026-08-20): *"server side permanent redirects from the old URLs to the new URLs"*;
+*"Don't redirect many old URLs to one irrelevant single URL destination, such as the home page of
+the new site"*, which *"might be treated as a soft 404 error"*; and on chains, *"we advise
+redirecting to the final destination directly"*. So all four variants of the old domain must
+redirect, every hop permanent, and land on the new canonical origin; none may answer `200`; and
+an old page must land on its own new page, not on the new home page. A variant that takes two
+hops prints `WARN`, not `FAIL`: Google's limit for a chain is *"ideally no more than 3 and fewer
+than 5"*.
+
+```bash
+OLD_BASE="https://old.example"
+old="${OLD_BASE#http*://}"; old_apex="${old#www.}"
+for u in "http://$old_apex/" "https://$old_apex/" "http://www.$old_apex/" "https://www.$old_apex/"; do
+  judge_redirect "$u" "$BASE/" move
+done
+# move_path OLD_PATH [NEW_PATH] — an old URL must land on its own new URL. NEW_PATH defaults to
+# OLD_PATH, for a move that kept its paths. Take real paths from the old site's sitemap or Search
+# Console, and include one with a query string.
+move_path() { judge_redirect "$OLD_BASE$1" "$BASE${2:-$1}" move; }
+move_path "/some-page?ref=1"
+```
+
+The old domain's own sitemap, if it is still served, should not be fed to C5: every URL in it
+redirects by design.
 
 ## C4 — No more than one hop, counting meta-refresh
 
