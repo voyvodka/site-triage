@@ -279,7 +279,7 @@ else
           else if (c == "\"") {
             ins = 0
             # Only a key counts: the next non-blank character must be a colon.
-            for (m = i + 1; m <= n && substr(body, m, 1) ~ /[ \t]/; m++) ;
+            for (m = i + 1; m <= n && substr(body, m, 1) ~ /[ \t\r]/; m++) ;
             if (substr(body, m, 1) == ":") {
               if (tok == "@type") { any = 1; if (d == 1 && !arr) top = 1 }
               if (tok == "@graph" && d == 1) graph = 1
@@ -315,11 +315,17 @@ else
       else print "OK   " b " JSON-LD block(s), each with a top-level @type"
     }'
   # cont-alt-text: no alt attribute vs. an empty or blank one (decorative) vs. alt text. Blank
-  # (alt=" ") is grouped with empty, as the analyzer trims it. Images inside <noscript> are
-  # dropped first: the analyzer's HTML parser reads noscript content as text, not as elements.
+  # (alt=" ") is grouped with empty, as the analyzer trims it. Images inside a closed
+  # <noscript> are dropped first: the MCP analyzer (0.2.2) did not count them on a fixture page
+  # (2026-11-30). Each cut starts at the last "<noscript" before its "</noscript>", so a stray
+  # "<noscript" in a script string or comment does not swallow the images after it.
   tr '\n' ' ' < "$html" | awk '{
       n = split($0, p, /<\/[nN][oO][sS][cC][rR][iI][pP][tT]>/); out = ""
-      for (i = 1; i <= n; i++) { k = index(tolower(p[i]), "<noscript"); out = out (k > 0 && i < n ? substr(p[i], 1, k - 1) : p[i]) }
+      for (i = 1; i <= n; i++) {
+        k = 0; low = tolower(p[i])
+        if (i < n) while ((j = index(substr(low, k + 1), "<noscript")) > 0) k += j
+        out = out (k > 0 ? substr(p[i], 1, k - 1) : p[i])
+      }
       print out }' \
     | grep -oiE '<img[^>]*>' | awk -v sq="'" '
     BEGIN { emptyval = "[[:space:]]alt[[:space:]]*=[[:space:]]*(\"[[:space:]]*\"|" sq "[[:space:]]*" sq ")" }
@@ -335,7 +341,11 @@ else
     }'
 fi
 # tech-sitemap-xml: an index read as an empty urlset, or a urlset that really is empty
+# Sitemaps may be gzipped; checking the magic bytes is portable where `gzip -dcf` pass-through
+# is not (BusyBox rejects plain input).
+ungz() { if [ "$(head -c 2 "$1" | od -An -tx1 | tr -d ' \n')" = "1f8b" ]; then gzip -dc < "$1" 2>/dev/null; else cat "$1"; fi; }
 code=$(curl -sL --max-time 30 -o "$sm" -w '%{http_code}' "$origin/sitemap.xml"); rc=$?
+[ "$rc" -eq 0 ] && ungz "$sm" > "$sm.x" && mv "$sm.x" "$sm"
 if [ "$rc" -ne 0 ]; then
   echo "?    $origin/sitemap.xml  no complete response (curl exit $rc) — not checked"
 elif [ "$code" != "200" ]; then
@@ -344,9 +354,9 @@ elif grep -qi '<sitemapindex' "$sm"; then
   k=0; urls=0; unread=0; child=$(mktemp)
   while read -r c; do
     [ -n "$c" ] || continue; k=$((k + 1))
-    # Children may be gzipped (sitemap.xml.gz); gzip -dcf passes plain XML through unchanged. A
-    # child that is not a readable <urlset> is counted as unread, never as zero URLs.
-    if curl -sfL --max-time 30 -o "$child" "$c" && x=$(gzip -dcf < "$child") \
+    # A child that is not a readable <urlset> (after ungzipping) is counted as unread, never as
+    # zero URLs.
+    if curl -sfL --max-time 30 -o "$child" "$c" && x=$(ungz "$child") \
        && printf '%s' "$x" | grep -qi '<urlset'; then
       urls=$((urls + $(printf '%s' "$x" | grep -o '<loc>' | wc -l)))
     else unread=$((unread + 1)); fi
