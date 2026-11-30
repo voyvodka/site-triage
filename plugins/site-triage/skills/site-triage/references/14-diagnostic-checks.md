@@ -56,15 +56,17 @@ Run them in the order below when diagnosing "why is this page not indexed": C1 a
 zone, run C11 when Google reports 403s or stops crawling — it is the last check because it is the
 only one that reads an account API instead of live HTTP.
 
-Every check prints `OK` or `FAIL` with the offending URL. Nothing prints on success except the
-`OK` line — silence means the check did not run.
+Every check prints a verdict line: `OK`, or `FAIL` with the offending URL; C3 can also print
+`WARN` and C11 `SKIP`. Nothing prints on success except the `OK` line — silence means the check
+did not run.
 
-A third verdict, `?`, means the check could not judge: curl got no complete response. curl exits
+One more verdict, `?`, means the check could not judge: curl got no complete response. curl exits
 non-zero when the connection, TLS or DNS fails and when `--max-time` cuts a transfer off — even
 after a `200` status line has arrived, which leaves a page with half a body. That is a fact about
 the path between this machine and the site, not about the site, so it is never a `FAIL` and never
 a pass. Rerun those URLs on their own before reporting; if they keep failing, report them as
-unreachable from here, not as a defect.
+unreachable from here, not as a defect. The exception is a redirect loop: curl gives up on it with
+exit code 47 (too many redirects), and that is the site's defect — C3 reports it as `FAIL`.
 
 ---
 
@@ -182,19 +184,25 @@ the chain must be permanent, not only the first: a `301` to a `302` is still a t
 
 ```bash
 # Prints "<status of each hop> | <final URL>", e.g. "301 200 | https://example.com/".
+# --max-redirs 10 matches the hop limit Google's crawlers follow (C4).
 redirect_chain() {
   local out rc
-  out=$(curl -sIL --max-time 20 -w 'FINAL %{url_effective}\n' "$1"); rc=$?
+  out=$(curl -sIL --max-redirs 10 --max-time 20 -w 'FINAL %{url_effective}\n' "$1"); rc=$?
   if [ "$rc" -ne 0 ]; then echo "curl exit $rc"; return 1; fi
   printf '%s\n' "$out" | tr -d '\r' \
     | awk '/^HTTP\//{c = c $2 " "} /^FINAL /{f = $2} END {print c "| " f}'
 }
 
 # judge_redirect URL EXPECTED_FINAL [move] — one verdict line. Returns 2 when URL answers 200
-# itself, so the caller can count serving variants.
+# itself, so the caller can count serving variants, and 1 when it could not be checked.
 judge_redirect() {
   local u="$1" want="$2" mode="$3" r codes final first last hops temp
-  if ! r=$(redirect_chain "$u"); then echo "?    $u  no response ($r) — not checked"; return 1; fi
+  if ! r=$(redirect_chain "$u"); then
+    # curl exit 47 is "too many redirects": a loop, or a chain Google would abandon too. That is
+    # the site's defect (Search Console: Redirect error), not a network failure.
+    if [ "$r" = "curl exit 47" ]; then echo "FAIL $u  redirect loop or more than 10 hops (curl exit 47)"; return 0; fi
+    echo "?    $u  no response ($r) — not checked"; return 1
+  fi
   codes=${r%%|*}; final=${r##*| }
   first=$(echo "$codes" | awk '{print $1}');  last=$(echo "$codes" | awk '{print $NF}')
   hops=$(echo "$codes" | awk '{print NF - 1}')
@@ -213,6 +221,8 @@ judge_redirect() {
     echo "FAIL $u -> ${codes}lands on the home page $final, not $want (Google may treat it as a soft 404)"
   elif [ "$final" != "$want" ]; then
     echo "FAIL $u -> ${codes}(the chain ends at $final, not $want)"
+  elif [ "$hops" -ge 5 ]; then
+    echo "FAIL $u -> ${codes}-> $want ($hops hops; Google asks for fewer than 5)"
   elif [ "$mode" = "move" ] && [ "$hops" -gt 1 ]; then
     echo "WARN $u -> ${codes}-> $want ($hops hops; Google advises redirecting to the final URL directly)"
   else
@@ -220,11 +230,14 @@ judge_redirect() {
   fi
 }
 
-host="${BASE#https://}"; apex="${host#www.}"; canon="$BASE/"; n200=0
+host="${BASE#https://}"; apex="${host#www.}"; canon="$BASE/"; n200=0; unk=0
 for u in "http://$apex/" "https://$apex/" "http://www.$apex/" "https://www.$apex/"; do
-  judge_redirect "$u" "$canon"; [ $? -eq 2 ] && n200=$((n200 + 1))
+  judge_redirect "$u" "$canon"; v=$?
+  [ "$v" -eq 2 ] && n200=$((n200 + 1)); [ "$v" -eq 1 ] && unk=$((unk + 1))
 done
 if   [ "$n200" -gt 1 ]; then echo "FAIL $n200 variants answer 200 — host/scheme not consolidated"
+elif [ "$n200" -eq 0 ] && [ "$unk" -gt 0 ]; then
+  echo "?    no variant answered 200, but $unk could not be checked — rerun before judging"
 elif [ "$n200" -eq 0 ]; then echo "FAIL no variant answers 200 — $canon itself is not serving"
 fi
 ```
@@ -244,9 +257,10 @@ last updated 2026-08-20): *"server side permanent redirects from the old URLs to
 the new site"*, which *"might be treated as a soft 404 error"*; and on chains, *"we advise
 redirecting to the final destination directly"*. So all four variants of the old domain must
 redirect, every hop permanent, and land on the new canonical origin; none may answer `200`; and
-an old page must land on its own new page, not on the new home page. A variant that takes two
-hops prints `WARN`, not `FAIL`: Google's limit for a chain is *"ideally no more than 3 and fewer
-than 5"*.
+an old page must land on its own new page, not on the new home page. A chain of two to four hops
+prints `WARN`, five or more `FAIL`: Google's limit for a chain is *"ideally no more than 3 and
+fewer than 5"*. A loop, or a chain past the 10 hops Google's crawlers follow, is a `FAIL` in both
+modes.
 
 ```bash
 OLD_BASE="https://old.example"
@@ -320,7 +334,11 @@ sitemap_all_200() {
   sm="$1"
   # A pipe into `while` runs the loop in a subshell, so counters go to a file.
   # Written this way rather than `done < <(...)`, which is bash-only.
-  body=$(mktemp); curl -s --max-time 30 "$sm" > "$body"
+  body=$(mktemp); curl -s --max-time 30 "$sm" > "$body"; rc=$?
+  # A sitemap cut off mid-transfer still parses — into the URLs that arrived, judged as the whole.
+  if [ "$rc" -ne 0 ]; then
+    echo "?    $sm  no complete response (curl exit $rc) — not checked"; rm -f "$body"; return 1
+  fi
   # An index lists child sitemaps, which answer 200 themselves — checking them as pages prints
   # a clean OK for a site whose real URLs were never read.
   if grep -qi '<sitemapindex' "$body"; then
@@ -398,11 +416,16 @@ canonical_matches() {
   rm -f "$body"
 }
 
-n=0
-for u in $(curl -s "$BASE/sitemap.xml" | grep -o '<loc>[^<]*</loc>' | sed -e 's|<loc>||g' -e 's|</loc>||g'); do
-  canonical_matches "$u"; n=$((n+1))
-done
-[ "$n" -eq 0 ] && echo "?    0 URLs read from sitemap.xml — check did not run"
+n=0; sm=$(mktemp)
+if ! curl -s --max-time 30 -o "$sm" "$BASE/sitemap.xml"; then
+  echo "?    $BASE/sitemap.xml  no complete response — check did not run"
+else
+  for u in $(grep -o '<loc>[^<]*</loc>' "$sm" | sed -e 's|<loc>||g' -e 's|</loc>||g'); do
+    canonical_matches "$u"; n=$((n+1))
+  done
+  [ "$n" -eq 0 ] && echo "?    0 URLs read from sitemap.xml — check did not run"
+fi
+rm -f "$sm"
 ```
 
 ## C7 — Shell leak: an SSR-less thin copy served at a real URL
@@ -420,8 +443,12 @@ shell_leak_check() {
   root_size=$(wc -c < "$root" | tr -d ' '); idx_size=$(wc -c < "$idx" | tr -d ' ')
   # A dead origin makes every size 0 and every code 000, which reads as "no leak"; a body cut
   # off by the timeout is small, which reads as a leak.
-  if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ] || [ "$root_size" -eq 0 ]; then
+  if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
     echo "?    $base  no complete response (curl exit $rc1/$rc2) — not checked"
+    rm -f "$root" "$idx"; return 1
+  fi
+  if [ "$root_size" -eq 0 ]; then
+    echo "?    $base/ answered $root_code with an empty body — nothing to compare against; not checked"
     rm -f "$root" "$idx"; return 1
   fi
   if [ "$idx_code" = "200" ] && [ "$idx_size" -lt $((root_size / 4)) ]; then
@@ -486,8 +513,10 @@ on 2026-10-14) — treat an SVG hit as a strong warning, not a proven blank card
 ```bash
 # The pipeline runs in a subshell, so the counters are written to a file rather than
 # to shell variables — otherwise they are lost when the `while` loop exits.
-tmp=$(mktemp); page=$(mktemp); printf '0 0 0' > "$tmp"
-curl -s "$BASE/sitemap.xml" | grep -o '<loc>[^<]*</loc>' \
+tmp=$(mktemp); page=$(mktemp); sm=$(mktemp); printf '0 0 0' > "$tmp"
+# A sitemap cut off mid-transfer would be judged by the URLs that happened to arrive.
+curl -s --max-time 30 -o "$sm" "$BASE/sitemap.xml" || { echo "?    $BASE/sitemap.xml  no complete response"; : > "$sm"; }
+grep -o '<loc>[^<]*</loc>' "$sm" \
   | sed -e 's|<loc>||g' -e 's|</loc>||g' | while read -r u; do
       read -r n bad unk < "$tmp"; n=$((n+1))
       # A page that never arrived has no og:image either — that is "not checked", not a FAIL.
@@ -515,7 +544,7 @@ curl -s "$BASE/sitemap.xml" | grep -o '<loc>[^<]*</loc>' \
       fi
       printf '%s %s %s' "$n" "$bad" "$unk" > "$tmp"
     done
-read -r n bad unk < "$tmp"; rm -f "$tmp" "$page"
+read -r n bad unk < "$tmp"; rm -f "$tmp" "$page" "$sm"
 if [ "$n" -eq 0 ]; then echo "?    no URLs read from sitemap.xml — check did not run"
 else
   [ "$unk" -gt 0 ] && echo "?    $unk fetch(es) got no response — not checked; rerun those URLs"
