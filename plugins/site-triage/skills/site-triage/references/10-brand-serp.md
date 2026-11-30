@@ -6,7 +6,9 @@
 > source inline. A claim without one has not been checked — treat it as unverified, not as fact.
 >
 > Google publishes no timings for the signals in this file — logo, brand rank, sitelinks, rich
-> snippets — so this file quotes none. Its only published ranges are for crawling after a request,
+> snippets — so this file quotes none for them. The one exception is a site that moved domains:
+> Google gives a general range for its results switching to the new URLs, quoted in "A site that
+> moved domains" below. Apart from that, its only published ranges are for crawling after a request,
 > for canonical clusters, and for Validate Fix in Search Console (*"typically takes up to about two
 > weeks"*) — all three in `12-indexing.md`, "Realistic timeline"; do not stretch them to cover a
 > logo. Tell the user "days to weeks, depending on how often the site is crawled" and point
@@ -17,11 +19,51 @@
 | Signal | How to provide | What gates the timing |
 |---|---|---|
 | Organization logo in Knowledge Panel / SERP | `Organization` schema with absolute `logo` URL (≥112×112 px, in a format Google Images supports — PNG or SVG both qualify) | Google re-crawling the page that carries the markup |
-| Brand query rank #1 | Indexed + canonical + `sameAs` profile linking + external backlinks | Domain age and competing sites on the same name — not configuration |
+| Brand query rank #1 | Indexed + canonical + `sameAs` profile linking + external backlinks | Domain age and competing sites on the same name — not configuration. After a domain move, the move settling first (below) |
 | Sitelinks (sub-page list below main result) | Clear site structure + sitemap + strong internal linking + age | Google's own choice; no markup requests them |
 | Rich snippets (Product, Review, Article, Event) | Corresponding schema.org type on the page + valid content | Re-crawl, then Google's eligibility decision |
 
-**Key lesson**: brand query ranking is a TIME problem, not a configuration problem. A 1-day-old domain can't out-rank a 10-year-old authoritative site on brand queries — even with perfect SEO. Set honest user expectations.
+**Key lesson**: brand query ranking is a TIME problem, not a configuration problem. A 1-day-old domain can't out-rank a 10-year-old authoritative site on brand queries — even with perfect SEO. Set honest user expectations. A site that moved from an older domain is not a 1-day-old domain: read "A site that moved domains" before quoting domain age.
+
+## A site that moved domains
+
+When the brand changed its domain and the old one now redirects, a weak brand query on the new
+domain is first a question about the move, not about domain age. Verified 2026-11-30 against
+Google's [Site moves with URL changes](https://developers.google.com/search/docs/crawling-indexing/site-move-with-url-changes)
+(last updated 2026-08-20) and the [Change of Address tool](https://support.google.com/webmasters/answer/9370220)
+help page (no date shown):
+
+- **Timing.** *"Expect temporary fluctuation in site ranking during the move."* And: *"a small to
+  medium-sized website can take a few weeks for most pages to move, and larger sites take longer."*
+  Measure from the day the redirects went live, not from the new domain's registration date.
+- **Signals carry over through the redirects.** *"301 and other permanent redirects don't cause a
+  loss in PageRank."* That only holds when the redirects are right, so verify them first with
+  `14-diagnostic-checks.md` C3 in domain-move mode: every variant of the old domain, every hop
+  permanent, each old page landing on its own new page.
+- **Change of Address in Search Console.** Prerequisites: *"Implement a 301 redirect from your old
+  homepage to your new homepage"*, and *"You must be an owner of both the old and new properties
+  in Search Console"*; the tool works only on domain-level properties. Google's site-move page asks
+  for it *"for all verified variants of the old domain (including subdomains and www/non-www
+  versions)"*. Submitting it is a manual action in the Search Console UI; the Search Console API
+  has no resource for it (`16-search-console.md` lists the four it has) — tell the user, and do not report it as done unless they confirm it.
+  Once submitted, Search Console shows the move notice: *"You will see these notifications for 180
+  days."*
+- **How long to keep the redirects.** The two pages differ: the site-move guide says *"generally at
+  least 1 year"*, the Change of Address page *"at least 180 days--longer if you still see any
+  traffic to them from Google Search"*. Recommend the longer one.
+- **The new domain carries the identity.** Point `Organization.sameAs` and `url` on the new domain
+  at the profiles, and update the profiles' own website links to the new domain (tactic #2 below).
+  Google states no timing for this.
+- ⚠️ **Platform pages that took the new name at the same time** — an app-store listing, social
+  profiles — can hold the first page for the brand query while the move settles. That is an
+  observation from a real move, not something Google documents. Look at who holds the first page:
+  if it is the brand's own profiles, they are on the brand's side; link them from the site and in
+  `sameAs` rather than treating them as competitors.
+
+Tell the user the range Google gives (*"a few weeks"* for a small to medium site, longer for a
+large one), set a dated re-check — the brand query and Search Console's Performance report two and
+four weeks after the redirects went live — and say what was verified (C3 output) and what is
+waiting on Google.
 
 ## Acceleration tactics (all legitimate)
 
@@ -110,7 +152,8 @@ curl -sI http://DOMAIN/ | head -3  # expect 301 → https://DOMAIN/
 
 ## What to tell the user
 
-If brand query rank is a concern and the site is <6 weeks old:
+If brand query rank is a concern and the site is <6 weeks old (a site that moved from another domain
+gets the move's own range and checks instead — "A site that moved domains" above):
 
 **Every numbered line is a claim about work that was done — say only the ones you actually did.**
 Requesting indexing in Search Console is a manual, authenticated UI action (Acceleration tactic #1);

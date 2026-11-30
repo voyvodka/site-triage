@@ -262,7 +262,9 @@ move_path "/some-page?ref=1"
 ```
 
 The old domain's own sitemap, if it is still served, should not be fed to C5: every URL in it
-redirects by design.
+redirects by design. The Search Console side of a move — the Change of Address tool, how long to
+keep the redirects, and how long results take to switch — is in `10-brand-serp.md`, "A site that
+moved domains".
 
 ## C4 — No more than one hop, counting meta-refresh
 
