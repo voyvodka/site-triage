@@ -270,7 +270,7 @@ else
     # Walks the JSON: top = @type at the top level, graph = top-level @graph, any = @type anywhere.
     function judge(body,   i, n, c, d, ins, esc, tok, m) {
       top = 0; graph = 0; any = 0; d = 0; ins = 0; esc = 0; tok = ""
-      arr = (body ~ /^[ \t]*\[/); n = length(body)
+      arr = (body ~ /^[ \t\r]*\[/); n = length(body)
       for (i = 1; i <= n; i++) {
         c = substr(body, i, 1)
         if (ins) {
@@ -315,18 +315,23 @@ else
       else print "OK   " b " JSON-LD block(s), each with a top-level @type"
     }'
   # cont-alt-text: no alt attribute vs. an empty or blank one (decorative) vs. alt text. Blank
-  # (alt=" ") is grouped with empty, as the analyzer trims it. Images inside a closed
-  # <noscript> are dropped first: the MCP analyzer (0.2.2) did not count them on a fixture page
-  # (2026-11-30). Each cut starts at the last "<noscript" before its "</noscript>", so a stray
-  # "<noscript" in a script string or comment does not swallow the images after it.
-  tr '\n' ' ' < "$html" | awk '{
-      n = split($0, p, /<\/[nN][oO][sS][cC][rR][iI][pP][tT]>/); out = ""
-      for (i = 1; i <= n; i++) {
-        k = 0; low = tolower(p[i])
-        if (i < n) while ((j = index(substr(low, k + 1), "<noscript")) > 0) k += j
-        out = out (k > 0 ? substr(p[i], 1, k - 1) : p[i])
+  # (alt=" ") is grouped with empty, as the analyzer trims it. Comments, scripts and <noscript>
+  # are dropped first, in document order: the analyzer's parser reads noscript content as text
+  # (the MCP analyzer 0.2.2 did not count images inside it on a fixture page, 2026-11-30), and a
+  # "<noscript" inside a comment or script string opens nothing.
+  tr '\n' ' ' < "$html" | awk '
+    BEGIN { o[1] = "<!--"; c[1] = "-->"; o[2] = "<script"; c[2] = "</script>"; o[3] = "<noscript"; c[3] = "</noscript>" }
+    { s = $0; out = ""
+      while (1) {
+        l = tolower(s); a = 0
+        for (t = 1; t <= 3; t++) { p = index(l, o[t]); if (p > 0 && (a == 0 || p < a)) { a = p; w = t } }
+        if (a == 0) break
+        out = out substr(s, 1, a - 1)
+        b = index(substr(l, a + length(o[w])), c[w])
+        if (b == 0) { s = ""; break }                     # unclosed: runs to the end, as in HTML
+        s = substr(s, a + length(o[w]) + b - 1 + length(c[w]))
       }
-      print out }' \
+      print out s }' \
     | grep -oiE '<img[^>]*>' | awk -v sq="'" '
     BEGIN { emptyval = "[[:space:]]alt[[:space:]]*=[[:space:]]*(\"[[:space:]]*\"|" sq "[[:space:]]*" sq ")" }
     { low = tolower($0); n++
@@ -345,11 +350,12 @@ fi
 # is not (BusyBox rejects plain input).
 ungz() { if [ "$(head -c 2 "$1" | od -An -tx1 | tr -d ' \n')" = "1f8b" ]; then gzip -dc < "$1" 2>/dev/null; else cat "$1"; fi; }
 code=$(curl -sL --max-time 30 -o "$sm" -w '%{http_code}' "$origin/sitemap.xml"); rc=$?
-[ "$rc" -eq 0 ] && ungz "$sm" > "$sm.x" && mv "$sm.x" "$sm"
 if [ "$rc" -ne 0 ]; then
   echo "?    $origin/sitemap.xml  no complete response (curl exit $rc) — not checked"
 elif [ "$code" != "200" ]; then
   echo "?    $origin/sitemap.xml answered $code — GeoDaddy reports that as \"not found\" (Warn), not as 0 URLs; nothing to recheck"
+elif ! { ungz "$sm" > "$sm.x" && mv "$sm.x" "$sm"; }; then
+  echo "?    $origin/sitemap.xml is gzipped but does not decompress — not checked"
 elif grep -qi '<sitemapindex' "$sm"; then
   k=0; urls=0; unread=0; child=$(mktemp)
   while read -r c; do
@@ -376,7 +382,7 @@ else
   if [ "$n" -eq 0 ]; then echo "FAIL sitemap.xml lists 0 URLs — a tech-sitemap-xml PASS here is wrong"
   else echo "OK   sitemap.xml lists $n URLs"; fi
 fi
-rm -f "$html" "$sm" "$child"
+rm -f "$html" "$sm" "$sm.x" "$child"
 ```
 
 Report the GeoDaddy score as it came, then each false result beside the verdict above — do not
